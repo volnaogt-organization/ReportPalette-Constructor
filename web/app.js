@@ -1,0 +1,522 @@
+/* Конструктор отчётов — логика интерфейса.
+   Модель: graph = { nodes: [{id, type, params, x, y}], edges: [{from, to, to_port}] } */
+"use strict";
+
+const api = (path, opts) => fetch(path, opts).then(async r => {
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);
+  return data;
+});
+const post = (path, body) => api(path, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(body),
+});
+
+const CAT_NAMES = { source: "Источник", logic: "Логика", sink: "Приёмник" };
+const PORT_LABELS = { compare: ["Л — левая таблица", "П — правая таблица"] };
+
+let BLOCKS = {};            // type -> описание блока
+let graph = { nodes: [], edges: [] };
+let selectedId = null;
+let selectedEdge = null;    // {from, to, to_port}
+let runReport = null;       // последний отчёт о выполнении
+let nodeSeq = 1;
+
+const $ = s => document.querySelector(s);
+const canvas = $("#canvas");
+const edgesSvg = $("#edges");
+
+/* ------------------------------------------------------------ инициализация */
+
+async function init() {
+  const data = await api("/blocks");
+  data.blocks.forEach(b => BLOCKS[b.type] = b);
+  renderPalette();
+  bindToolbar();
+  document.addEventListener("keydown", onDeleteKey);
+  canvas.addEventListener("mousedown", e => {
+    if (e.target === canvas) selectNode(null);
+  });
+  refreshPipelineList();
+}
+
+function renderPalette() {
+  const host = $("#block-list");
+  host.innerHTML = "";
+  Object.values(BLOCKS).forEach(b => {
+    const el = document.createElement("div");
+    el.className = `block-item ${b.category}`;
+    el.innerHTML = `<span class="cat">${CAT_NAMES[b.category] || b.category}</span>${b.title}`;
+    el.title = b.description || "";
+    el.onclick = () => addNode(b.type);
+    host.appendChild(el);
+  });
+}
+
+/* ------------------------------------------------------------ узлы и связи */
+
+function addNode(type, x, y) {
+  const id = "n" + nodeSeq++;
+  const params = {};
+  (BLOCKS[type].params || []).forEach(p => params[p.name] = p.default);
+  graph.nodes.push({
+    id, type, params,
+    x: x ?? (80 + (graph.nodes.length % 5) * 40),
+    y: y ?? (80 + (graph.nodes.length % 5) * 40),
+  });
+  renderNode(graph.nodes[graph.nodes.length - 1]);
+  selectNode(id);
+}
+
+function nodeEl(id) { return canvas.querySelector(`.node[data-id="${id}"]`); }
+
+function renderNode(node) {
+  const b = BLOCKS[node.type];
+  const el = document.createElement("div");
+  el.className = `node ${b.category}`;
+  el.dataset.id = node.id;
+  el.style.left = node.x + "px";
+  el.style.top = node.y + "px";
+
+  const head = document.createElement("div");
+  head.className = "head";
+  head.innerHTML = `<span>${b.title}</span><span class="close" title="Удалить блок">✕</span>`;
+  head.querySelector(".close").onclick = ev => { ev.stopPropagation(); removeNode(node.id); };
+  el.appendChild(head);
+
+  const body = document.createElement("div");
+  body.className = "body";
+  body.textContent = shortParams(node);
+  el.appendChild(body);
+
+  // порты
+  for (let i = 0; i < b.inputs; i++) {
+    const p = document.createElement("div");
+    p.className = "port in";
+    p.style.top = (34 + i * 18) + "px";
+    const labels = PORT_LABELS[node.type];
+    if (labels) p.innerHTML = `<span class="plabel">${labels[i] || ""}</span>`;
+    p.dataset.port = i;
+    p.addEventListener("mouseup", ev => { ev.stopPropagation(); finishConnect(node.id, i); });
+    el.appendChild(p);
+  }
+  if (b.category !== "sink") {
+    const p = document.createElement("div");
+    p.className = "port out";
+    p.style.top = "34px";
+    p.addEventListener("mousedown", ev => { ev.stopPropagation(); startConnect(node.id, ev); });
+    el.appendChild(p);
+  }
+
+  el.addEventListener("mousedown", ev => startDrag(node.id, ev));
+  el.addEventListener("click", () => selectNode(node.id));
+  canvas.appendChild(el);
+}
+
+function shortParams(node) {
+  const p = node.params || {};
+  switch (node.type) {
+    case "excel_read": return p.path ? `📄 ${basename(p.path)}${p.sheet ? " · " + p.sheet : ""}` : "файл не задан";
+    case "sqlite_read": return p.db_path ? `🗄 ${basename(p.db_path)}${p.table ? " · " + p.table : ""}` : "база не задана";
+    case "filter": return p.column ? `${p.column} ${p.op} ${p.value ?? ""}` : "условие не задано";
+    case "compare": return p.key ? `по «${p.key}», ${p.mode}` : "ключ не задан";
+    case "excel_write": return p.path ? `💾 ${basename(p.path)}` : "куда писать?";
+    case "sqlite_write": return p.db_path ? `💾 ${basename(p.db_path)}${p.table ? " · " + p.table : ""}` : "куда писать?";
+    default: return "";
+  }
+}
+
+function basename(path) {
+  return String(path).split(/[\\/]/).pop();
+}
+
+function refreshNodeBody(node) {
+  const body = nodeEl(node.id)?.querySelector(".body");
+  if (body) body.textContent = shortParams(node);
+}
+
+function removeNode(id) {
+  graph.edges = graph.edges.filter(e => e.from !== id && e.to !== id);
+  graph.nodes = graph.nodes.filter(n => n.id !== id);
+  nodeEl(id)?.remove();
+  if (selectedId === id) selectNode(null);
+  redrawEdges();
+}
+
+/* ---------- перетаскивание узлов ---------- */
+
+function startDrag(id, ev) {
+  const node = graph.nodes.find(n => n.id === id);
+  if (!node) return;
+  const sx = ev.clientX - node.x, sy = ev.clientY - node.y;
+  const move = e2 => {
+    node.x = Math.max(0, e2.clientX - sx);
+    node.y = Math.max(0, e2.clientY - sy);
+    const el = nodeEl(id);
+    el.style.left = node.x + "px";
+    el.style.top = node.y + "px";
+    redrawEdges();
+  };
+  const up = () => {
+    document.removeEventListener("mousemove", move);
+    document.removeEventListener("mouseup", up);
+  };
+  document.addEventListener("mousemove", move);
+  document.addEventListener("mouseup", up);
+}
+
+/* ---------- соединение портов ---------- */
+
+let connecting = null; // {from, line}
+
+function startConnect(fromId, ev) {
+  const from = portPos(fromId, "out");
+  const line = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  line.setAttribute("stroke", "#4f8cff");
+  line.setAttribute("stroke-width", "2");
+  line.setAttribute("fill", "none");
+  edgesSvg.appendChild(line);
+  connecting = { from: fromId, line };
+
+  const move = e2 => {
+    const pt = svgPoint(e2);
+    line.setAttribute("d", edgePath(from.x, from.y, pt.x, pt.y));
+  };
+  const up = () => {
+    document.removeEventListener("mousemove", move);
+    document.removeEventListener("mouseup", up);
+    if (connecting) { connecting.line.remove(); connecting = null; }
+  };
+  document.addEventListener("mousemove", move);
+  document.addEventListener("mouseup", up);
+}
+
+function finishConnect(toId, toPort) {
+  if (!connecting) return;
+  const fromId = connecting.from;
+  if (fromId === toId) return;
+  const b = BLOCKS[graph.nodes.find(n => n.id === toId).type];
+  if (toPort >= b.inputs) return;
+  // один вход — одна связь: старую в этот порт заменяем
+  graph.edges = graph.edges.filter(e => !(e.to === toId && e.to_port === toPort));
+  graph.edges.push({ from: fromId, to: toId, to_port: toPort });
+  redrawEdges();
+}
+
+function svgPoint(ev) {
+  const r = edgesSvg.getBoundingClientRect();
+  return { x: ev.clientX - r.left, y: ev.clientY - r.top };
+}
+
+function portPos(nodeId, kind, portIndex = 0) {
+  const node = graph.nodes.find(n => n.id === nodeId);
+  if (!node) return { x: 0, y: 0 };
+  return kind === "out"
+    ? { x: node.x + 180, y: node.y + 34 + 6 }
+    : { x: node.x, y: node.y + 34 + portIndex * 18 + 6 };
+}
+
+function edgePath(x1, y1, x2, y2) {
+  const dx = Math.max(40, Math.abs(x2 - x1) / 2);
+  return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+}
+
+function redrawEdges() {
+  edgesSvg.querySelectorAll("path").forEach(p => p.remove());
+  graph.edges.forEach(e => {
+    const a = portPos(e.from, "out");
+    const b = portPos(e.to, "in", e.to_port || 0);
+    const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    p.setAttribute("d", edgePath(a.x, a.y, b.x, b.y));
+    const sel = selectedEdge && selectedEdge.from === e.from &&
+      selectedEdge.to === e.to && (selectedEdge.to_port || 0) === (e.to_port || 0);
+    p.setAttribute("stroke", sel ? "#ff9f43" : "#6c6f7d");
+    p.setAttribute("stroke-width", sel ? "3" : "2");
+    p.setAttribute("fill", "none");
+    p.addEventListener("click", ev => {
+      ev.stopPropagation();
+      selectedEdge = { ...e };
+      selectNode(null, true);
+      redrawEdges();
+      setStatus("Связь выбрана — Delete удалит её");
+    });
+    edgesSvg.appendChild(p);
+  });
+}
+
+function onDeleteKey(ev) {
+  if (ev.key !== "Delete") return;
+  if (["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement?.tagName)) return;
+  if (selectedEdge) {
+    const se = selectedEdge;
+    graph.edges = graph.edges.filter(e =>
+      !(e.from === se.from && e.to === se.to && (e.to_port || 0) === (se.to_port || 0)));
+    selectedEdge = null;
+    redrawEdges();
+  } else if (selectedId) {
+    removeNode(selectedId);
+  }
+}
+
+/* ------------------------------------------------------------ выбор узла */
+
+function selectNode(id, keepEdge) {
+  selectedId = id;
+  if (!keepEdge) selectedEdge = null;
+  canvas.querySelectorAll(".node").forEach(el =>
+    el.classList.toggle("selected", el.dataset.id === id));
+  renderInspector();
+}
+
+function renderInspector() {
+  const host = $("#params");
+  const resHost = $("#node-result");
+  resHost.innerHTML = "";
+  const node = graph.nodes.find(n => n.id === selectedId);
+  if (!node) {
+    host.innerHTML = '<p class="hint">Выберите блок на поле.</p>';
+    return;
+  }
+  const b = BLOCKS[node.type];
+  host.innerHTML = "";
+  (b.params || []).forEach(p => {
+    const wrap = document.createElement("div");
+    wrap.className = "param";
+    const label = document.createElement("label");
+    label.textContent = p.label;
+    wrap.appendChild(label);
+
+    let input;
+    if (p.type === "bool") {
+      input = document.createElement("input");
+      input.type = "checkbox";
+      input.checked = !!node.params[p.name];
+      input.onchange = () => setParam(node, p.name, input.checked);
+    } else if (p.type === "select") {
+      input = document.createElement("select");
+      p.options.forEach(o => {
+        const opt = document.createElement("option");
+        opt.value = o; opt.textContent = o;
+        input.appendChild(opt);
+      });
+      input.value = node.params[p.name] ?? p.default;
+      input.onchange = () => setParam(node, p.name, input.value);
+    } else if (p.type === "file") {
+      const row = document.createElement("div");
+      row.className = "file-row";
+      input = document.createElement("input");
+      input.type = "text";
+      input.value = node.params[p.name] ?? "";
+      input.onchange = () => setParam(node, p.name, input.value);
+      const btn = document.createElement("button");
+      btn.textContent = "📂";
+      btn.title = "Выбрать файл";
+      btn.onclick = async () => {
+        const mode = b.category === "sink" ? "save" : "open";
+        const r = await post("/browse_file", { mode });
+        if (r.path) { input.value = r.path; setParam(node, p.name, r.path); }
+      };
+      row.append(input, btn);
+      wrap.appendChild(row);
+    } else {
+      input = document.createElement("input");
+      input.type = p.type === "number" ? "number" : "text";
+      input.value = node.params[p.name] ?? "";
+      input.onchange = () => setParam(node, p.name, input.value);
+    }
+    if (p.type !== "file" && input) wrap.appendChild(input);
+    if (p.hint) {
+      const hint = document.createElement("div");
+      hint.className = "p-hint";
+      hint.textContent = p.hint;
+      wrap.appendChild(hint);
+    }
+    host.appendChild(wrap);
+  });
+
+  // результат последнего выполнения по этому узлу
+  const res = runReport?.nodes?.[node.id];
+  if (res) renderNodeResult(resHost, res);
+}
+
+function setParam(node, name, value) {
+  node.params[name] = value;
+  refreshNodeBody(node);
+}
+
+function renderNodeResult(host, res) {
+  host.innerHTML = "";
+  const head = document.createElement("div");
+  head.className = "res-head";
+  if (res.status === "error" || res.status === "skipped") {
+    head.style.color = "var(--error)";
+    head.textContent = "Ошибка";
+    host.appendChild(head);
+    const pre = document.createElement("p");
+    pre.className = "hint";
+    pre.textContent = res.error || "";
+    host.appendChild(pre);
+    return;
+  }
+  head.textContent = res.rows !== undefined
+    ? `Результат: ${res.rows} строк × ${res.cols} стлб.`
+    : `Записано: ${res.rows ?? ""} строк${res.file ? " → " + basename(res.file) : ""}`;
+  host.appendChild(head);
+
+  if (res.columns && res.preview) {
+    const table = document.createElement("table");
+    const tr = document.createElement("tr");
+    res.columns.forEach(c => {
+      const th = document.createElement("th");
+      th.textContent = c; th.title = c;
+      tr.appendChild(th);
+    });
+    table.appendChild(tr);
+    res.preview.forEach(row => {
+      const tr = document.createElement("tr");
+      row.forEach(v => {
+        const td = document.createElement("td");
+        td.textContent = v ?? ""; td.title = v ?? "";
+        tr.appendChild(td);
+      });
+      table.appendChild(tr);
+    });
+    host.appendChild(table);
+    if (res.rows > res.preview.length) {
+      const more = document.createElement("p");
+      more.className = "hint";
+      more.textContent = `показаны первые ${res.preview.length} из ${res.rows}`;
+      host.appendChild(more);
+    }
+  }
+}
+
+/* ------------------------------------------------------------ тулбар */
+
+function bindToolbar() {
+  $("#btn-new").onclick = () => {
+    if (!confirm("Очистить поле? Несохранённая схема будет потеряна.")) return;
+    graph = { nodes: [], edges: [] };
+    runReport = null;
+    $("#pipeline-name").value = "";
+    canvas.innerHTML = "";
+    redrawEdges();
+    selectNode(null);
+    setStatus("Новая схема");
+  };
+
+  $("#btn-save").onclick = savePipeline;
+  $("#btn-delete").onclick = deletePipeline;
+  $("#btn-run").onclick = runPipeline;
+
+  $("#pipeline-list").onchange = async ev => {
+    const name = ev.target.value;
+    ev.target.value = "";
+    if (!name) return;
+    try {
+      const data = await api("/pipelines/" + encodeURIComponent(name));
+      loadGraph(name, data.graph);
+    } catch (e) { setStatus(e.message, true); }
+  };
+}
+
+async function refreshPipelineList() {
+  try {
+    const data = await api("/pipelines");
+    const sel = $("#pipeline-list");
+    sel.innerHTML = '<option value="">— открыть —</option>';
+    data.pipelines.forEach(p => {
+      const opt = document.createElement("option");
+      opt.value = p.name;
+      opt.textContent = `${p.name} (${p.nodes})`;
+      sel.appendChild(opt);
+    });
+  } catch { /* сервис только запустился */ }
+}
+
+function loadGraph(name, g) {
+  graph = { nodes: g.nodes || [], edges: g.edges || [] };
+  nodeSeq = graph.nodes.reduce((m, n) => {
+    const k = parseInt(String(n.id).replace(/\D/g, ""), 10);
+    return isNaN(k) ? m : Math.max(m, k + 1);
+  }, 1);
+  runReport = null;
+  canvas.innerHTML = "";
+  graph.nodes.forEach(renderNode);
+  redrawEdges();
+  selectNode(null);
+  $("#pipeline-name").value = name;
+  setStatus(`Открыта схема «${name}»`);
+}
+
+async function savePipeline() {
+  const name = $("#pipeline-name").value.trim();
+  if (!name) { setStatus("Введите имя схемы", true); $("#pipeline-name").focus(); return; }
+  try {
+    await post("/pipelines", { name, graph });
+    setStatus(`Схема «${name}» сохранена. В палитре появится после её перезапуска.`, false, true);
+    refreshPipelineList();
+  } catch (e) { setStatus(e.message, true); }
+}
+
+async function deletePipeline() {
+  const name = $("#pipeline-name").value.trim();
+  if (!name) { setStatus("Введите имя схемы для удаления", true); return; }
+  if (!confirm(`Удалить сохранённую схему «${name}»?`)) return;
+  try {
+    await fetch("/pipelines/" + encodeURIComponent(name), { method: "DELETE" })
+      .then(async r => { if (!r.ok) throw new Error((await r.json()).detail || "Ошибка"); });
+    setStatus(`Схема «${name}» удалена`);
+    refreshPipelineList();
+  } catch (e) { setStatus(e.message, true); }
+}
+
+async function runPipeline() {
+  const btn = $("#btn-run");
+  btn.disabled = true;
+  setStatus("Выполняется…");
+  try {
+    const report = await post("/run_pipeline", { name: $("#pipeline-name").value.trim() || null, graph });
+    runReport = report;
+    // подсветка узлов
+    graph.nodes.forEach(n => {
+      const el = nodeEl(n.id);
+      const st = report.nodes[n.id]?.status;
+      el.classList.toggle("error", st === "error" || st === "skipped");
+      el.classList.toggle("done", st === "ok");
+      if (st === "ok") {
+        const r = report.nodes[n.id];
+        const body = el.querySelector(".body");
+        if (r.rows !== undefined) {
+          body.innerHTML = "";
+          body.append(shortParams(n), document.createElement("br"));
+          const span = document.createElement("span");
+          span.className = "stat";
+          span.textContent = `→ ${r.rows} строк`;
+          body.appendChild(span);
+        }
+      }
+    });
+    const errors = Object.values(report.errors || {});
+    if (report.ok) {
+      const files = (report.written_files || []).map(basename).join(", ");
+      setStatus(files ? `Готово. Записано: ${files}` : "Готово.", false, true);
+    } else {
+      setStatus("Ошибка: " + (report.error || errors[0] || "см. блоки"), true);
+    }
+    renderInspector();
+  } catch (e) {
+    setStatus(e.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function setStatus(text, isErr, isOk) {
+  const el = $("#status");
+  el.textContent = text;
+  el.className = isErr ? "err" : isOk ? "ok" : "";
+}
+
+init().catch(e => setStatus("Сервис модуля не отвечает: " + e.message, true));

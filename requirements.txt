@@ -1,0 +1,8 @@
+fastapi>=0.115
+uvicorn[standard]>=0.30
+pydantic>=2.7
+
+# Работа с данными
+pandas
+openpyxl
+xlrd

@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+data/
+_rp_launch.py
+.libs/
+logs/

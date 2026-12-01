@@ -1,0 +1,32 @@
+{
+  "name": "constructor",
+  "display_name": "Конструктор отчётов",
+  "description": "Визуальный конструктор обработки данных: чтение/запись Excel и SQLite, фильтрация и сравнение таблиц",
+  "version": "0.1.0",
+  "api": {
+    "port": 8200,
+    "health": "/health",
+    "manifest": "/manifest"
+  },
+  "capabilities": {
+    "blocks": [
+      "excel_read",
+      "sqlite_read",
+      "filter",
+      "compare",
+      "excel_write",
+      "sqlite_write"
+    ]
+  },
+  "ui": {
+    "commands": [
+      {
+        "id": "open_constructor",
+        "title": "Конструктор отчётов",
+        "hint": "открыть окно конструктора схем",
+        "input": "none",
+        "endpoint": "/open_ui"
+      }
+    ]
+  }
+}
