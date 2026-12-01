@@ -1,2 +1,2 @@
-# ReportPalette--onstructor
+# ReportPalette-Cnstructor
 Плагин расширение для ReportPalette.
