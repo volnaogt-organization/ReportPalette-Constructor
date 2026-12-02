@@ -119,19 +119,28 @@ def browse_file(req: BrowseRequest):
     работает и на embeddable Python без дополнительных зависимостей.
     """
     dialog = "OpenFileDialog" if req.mode == "open" else "SaveFileDialog"
+    # Диалог открываем с владельцем-формой TopMost, иначе он прячется
+    # за окном конструктора и выглядит как «ничего не произошло»
     ps = (
         "Add-Type -AssemblyName System.Windows.Forms; "
+        "$f = New-Object System.Windows.Forms.Form; "
+        "$f.TopMost = $true; $f.ShowInTaskbar = $false; "
+        "$f.StartPosition = 'CenterScreen'; $f.Size = New-Object System.Drawing.Size(1,1); "
+        "$f.Opacity = 0; $f.Show(); "
         f"$d = New-Object System.Windows.Forms.{dialog}; "
-        f"$d.Filter = '{req.filter}'; "
-        "if ($d.ShowDialog() -eq 'OK') { Write-Output $d.FileName }"
+        f"$d.Filter = '{req.filter}'; $d.RestoreDirectory = $true; "
+        "if ($d.ShowDialog($f) -eq 'OK') { Write-Output $d.FileName }; "
+        "$f.Close(); $f.Dispose()"
     )
     try:
         out = subprocess.run(
-            ["powershell", "-NoProfile", "-STA", "-Command", ps],
-            capture_output=True, text=True, timeout=120,
+            ["powershell", "-NoProfile", "-STA", "-WindowStyle", "Hidden", "-Command", ps],
+            capture_output=True, text=True, timeout=180,
         )
         path = (out.stdout or "").strip().splitlines()
         return {"path": path[-1] if path else ""}
+    except subprocess.TimeoutExpired:
+        raise HTTPException(408, "Диалог выбора файла закрыт по таймауту")
     except Exception as e:
         raise HTTPException(500, f"Не удалось открыть диалог: {e}")
 
@@ -250,6 +259,60 @@ def _sync_module_commands() -> None:
 
 
 # ------------------------------------------------- помощники для настройки
+
+class ColumnsForRequest(BaseModel):
+    type: str
+    params: Dict[str, Any] = Field(default_factory=dict)
+
+
+@app.post("/columns_for")
+def columns_for(req: ColumnsForRequest):
+    """
+    Столбцы источника данных по его параметрам — для выпадающих
+    списков в блоках «Фильтр» и «Сравнение».
+    """
+    import sqlite3
+
+    import pandas as pd
+
+    p = req.params or {}
+    if req.type == "excel_read":
+        path = _check_file(p.get("path") or "")
+        try:
+            with pd.ExcelFile(path) as xl:
+                sheet = str(p.get("sheet") or "").strip()
+                target = 0 if (not sheet or sheet == "*") else (
+                    int(sheet) if sheet.isdigit() and sheet not in xl.sheet_names else sheet)
+                if isinstance(target, str) and target not in xl.sheet_names:
+                    raise HTTPException(400, f"Лист «{target}» не найден. "
+                                             f"Есть: {', '.join(xl.sheet_names)}")
+                header = 0 if p.get("has_header", True) else None
+                df = pd.read_excel(xl, sheet_name=target, header=header, nrows=0)
+            if header is None:
+                return {"columns": [f"Столбец {i + 1}" for i in range(df.shape[1])]}
+            return {"columns": [str(c) for c in df.columns]}
+        except HTTPException:
+            raise
+        except Exception as e:
+            raise HTTPException(500, f"Не удалось прочитать столбцы: {e}")
+
+    if req.type == "sqlite_read":
+        path = _check_file(p.get("db_path") or "")
+        sql = (p.get("sql") or "").strip()
+        table = (p.get("table") or "").strip()
+        if not sql and not table:
+            raise HTTPException(400, "Укажите таблицу или SQL-запрос")
+        query = sql if sql else f'SELECT * FROM "{table}"'
+        try:
+            with sqlite3.connect(path) as con:
+                df = pd.read_sql_query(f"SELECT * FROM ({query}) LIMIT 0", con)
+            return {"columns": [str(c) for c in df.columns]}
+        except Exception as e:
+            raise HTTPException(500, f"Не удалось прочитать столбцы: {e}")
+
+    raise HTTPException(400, "Столбцы можно запросить только у блоков-источников")
+
+
 
 class ExcelSheetsRequest(BaseModel):
     path: str

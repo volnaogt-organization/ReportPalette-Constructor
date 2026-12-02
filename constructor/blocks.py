@@ -49,16 +49,44 @@ class Block:
 
 # ---------------------------------------------------------------- источники
 
+def _resolve_sheet(xl: pd.ExcelFile, sheet: Any):
+    """Лист из параметра: пусто — первый, «*» — все, цифра — индекс, иначе имя."""
+    sheet = str(sheet or "").strip()
+    if not sheet:
+        return 0
+    if sheet == "*":
+        return None
+    if sheet.isdigit() and sheet not in xl.sheet_names:
+        return int(sheet)
+    if sheet not in xl.sheet_names:
+        raise ValueError(f"Лист «{sheet}» не найден. Есть: {', '.join(xl.sheet_names)}")
+    return sheet
+
+
 def _run_excel_read(p: Dict[str, Any]) -> pd.DataFrame:
     path = _clean_path(p.get("path"))
     if not path or not os.path.isfile(path):
         raise ValueError(f"Файл не найден: {path}")
-    sheet = p.get("sheet") or 0
     header = 0 if p.get("has_header", True) else None
-    df = pd.read_excel(path, sheet_name=sheet, header=header)
-    if header is None:
-        df.columns = [f"Столбец {i + 1}" for i in range(df.shape[1])]
-    return df
+
+    def read_one(xl, sheet) -> pd.DataFrame:
+        df = pd.read_excel(xl, sheet_name=sheet, header=header)
+        if header is None:
+            df.columns = [f"Столбец {i + 1}" for i in range(df.shape[1])]
+        return df
+
+    with pd.ExcelFile(path) as xl:
+        sheet = _resolve_sheet(xl, p.get("sheet"))
+        if sheet is None:  # все листы склеиваются, источник — в столбце «Лист»
+            frames = []
+            for name in xl.sheet_names:
+                df = read_one(xl, name)
+                df.insert(0, "Лист", name)
+                frames.append(df)
+            if not frames:
+                raise ValueError("В файле нет листов")
+            return pd.concat(frames, ignore_index=True)
+        return read_one(xl, sheet)
 
 
 def _run_sqlite_read(p: Dict[str, Any]) -> pd.DataFrame:
@@ -147,6 +175,22 @@ def _run_compare(p: Dict[str, Any], left: pd.DataFrame, right: pd.DataFrame) -> 
     raise ValueError(f"Неизвестный режим сравнения: {mode}")
 
 
+def _run_lookup(p: Dict[str, Any], left: pd.DataFrame, right: pd.DataFrame) -> pd.DataFrame:
+    """Поиск значений столбца левой таблицы в столбце правой (аналог ВПР)."""
+    column = (p.get("column") or "").strip()
+    in_column = (p.get("in_column") or "").strip()
+    mode = p.get("mode") or "есть в правой"
+    if column not in left.columns:
+        raise ValueError(f"Столбец «{column}» не найден в левой таблице. "
+                         f"Есть: {', '.join(map(str, left.columns))}")
+    if in_column not in right.columns:
+        raise ValueError(f"Столбец «{in_column}» не найден в правой таблице. "
+                         f"Есть: {', '.join(map(str, right.columns))}")
+    haystack = set(right[in_column].astype(str).str.strip())
+    found = left[column].astype(str).str.strip().isin(haystack)
+    return left[found] if mode == "есть в правой" else left[~found]
+
+
 # ---------------------------------------------------------------- приёмники
 
 def _run_excel_write(p: Dict[str, Any], df: pd.DataFrame) -> Dict[str, Any]:
@@ -157,7 +201,9 @@ def _run_excel_write(p: Dict[str, Any], df: pd.DataFrame) -> Dict[str, Any]:
     mode = p.get("mode") or "overwrite"
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     if mode == "append_sheet" and os.path.isfile(path):
-        with pd.ExcelWriter(path, mode="a", if_sheet_exists="replace") as w:
+        # engine задаём явно: xlsxwriter (если установлен) не умеет append
+        with pd.ExcelWriter(path, mode="a", engine="openpyxl",
+                            if_sheet_exists="replace") as w:
             df.to_excel(w, sheet_name=sheet, index=False)
     else:
         df.to_excel(path, sheet_name=sheet, index=False)
@@ -195,7 +241,8 @@ BLOCKS: Dict[str, Block] = {
         description="Читает лист Excel-файла в таблицу.",
         params=[
             Param("path", "Файл", "file", hint="Путь к .xlsx/.xls"),
-            Param("sheet", "Лист", "text", default="", hint="Имя или номер; пусто — первый"),
+            Param("sheet", "Лист", "text", default="",
+                  hint="Имя или номер; пусто — первый; * — все листы (склеиваются, добавляется столбец «Лист»)"),
             Param("has_header", "Первая строка — заголовки", "bool", default=True),
         ],
         run=_run_excel_read,
@@ -240,6 +287,21 @@ BLOCKS: Dict[str, Block] = {
                   options=["both", "only_left", "only_right", "diff"]),
         ],
         run=_run_compare,
+    ),
+    "lookup": Block(
+        type="lookup",
+        title="Поиск в",
+        category="logic",
+        inputs=2,
+        description="Оставляет строки левой таблицы, значения столбца которых "
+                    "найдены (или не найдены) в столбце правой таблицы — аналог ВПР.",
+        params=[
+            Param("column", "Столбец (левая таблица)", "column"),
+            Param("in_column", "Искать в столбце (правая таблица)", "column"),
+            Param("mode", "Оставить строки, которых", "select", default="есть в правой",
+                  options=["есть в правой", "нет в правой"]),
+        ],
+        run=_run_lookup,
     ),
     "excel_write": Block(
         type="excel_write",

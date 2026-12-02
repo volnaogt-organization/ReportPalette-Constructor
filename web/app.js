@@ -14,7 +14,10 @@ const post = (path, body) => api(path, {
 });
 
 const CAT_NAMES = { source: "Источник", logic: "Логика", sink: "Приёмник" };
-const PORT_LABELS = { compare: ["Л — левая таблица", "П — правая таблица"] };
+const PORT_LABELS = {
+  compare: ["Л — левая таблица", "П — правая таблица"],
+  lookup: ["Л — левая таблица", "П — правая таблица"],
+};
 
 let BLOCKS = {};            // type -> описание блока
 let graph = { nodes: [], edges: [] };
@@ -98,7 +101,22 @@ function renderNode(node) {
     const labels = PORT_LABELS[node.type];
     if (labels) p.innerHTML = `<span class="plabel">${labels[i] || ""}</span>`;
     p.dataset.port = i;
-    p.addEventListener("mouseup", ev => { ev.stopPropagation(); finishConnect(node.id, i); });
+    p.title = "Клик вне протяжки связи — удалить связь с этого входа";
+    // mousedown гасим, чтобы клик по точке не начинал перетаскивание блока;
+    // если связь не протягивается — клик по входу удаляет существующую связь
+    p.addEventListener("mousedown", ev => {
+      ev.stopPropagation();
+      if (connecting) return;
+      const idx = graph.edges.findIndex(e => e.to === node.id && (e.to_port || 0) === i);
+      if (idx >= 0) {
+        graph.edges.splice(idx, 1);
+        selectedEdge = null;
+        redrawEdges();
+        setStatus("Связь удалена");
+      }
+    });
+    // mouseup без stopPropagation: документный обработчик завершит протяжку
+    p.addEventListener("mouseup", () => { if (connecting) finishConnect(node.id, i); });
     el.appendChild(p);
   }
   if (b.category !== "sink") {
@@ -121,6 +139,7 @@ function shortParams(node) {
     case "sqlite_read": return p.db_path ? `🗄 ${basename(p.db_path)}${p.table ? " · " + p.table : ""}` : "база не задана";
     case "filter": return p.column ? `${p.column} ${p.op} ${p.value ?? ""}` : "условие не задано";
     case "compare": return p.key ? `по «${p.key}», ${p.mode}` : "ключ не задан";
+    case "lookup": return p.column ? `«${p.column}» в «${p.in_column || "?"}» · ${p.mode}` : "столбцы не заданы";
     case "excel_write": return p.path ? `💾 ${basename(p.path)}` : "куда писать?";
     case "sqlite_write": return p.db_path ? `💾 ${basename(p.db_path)}${p.table ? " · " + p.table : ""}` : "куда писать?";
     default: return "";
@@ -313,9 +332,15 @@ function renderInspector() {
       btn.textContent = "📂";
       btn.title = "Выбрать файл";
       btn.onclick = async () => {
-        const mode = b.category === "sink" ? "save" : "open";
-        const r = await post("/browse_file", { mode });
-        if (r.path) { input.value = r.path; setParam(node, p.name, r.path); }
+        try {
+          const mode = b.category === "sink" ? "save" : "open";
+          const r = await post("/browse_file", { mode });
+          if (r.path) {
+            input.value = r.path;
+            setParam(node, p.name, r.path);
+            renderInspector(); // обновить списки листов/столбцов
+          }
+        } catch (e) { setStatus(e.message, true); }
       };
       row.append(input, btn);
       wrap.appendChild(row);
@@ -326,6 +351,26 @@ function renderInspector() {
       input.onchange = () => setParam(node, p.name, input.value);
     }
     if (p.type !== "file" && input) wrap.appendChild(input);
+
+    // выпадающий список листов для «Чтение Excel»
+    if (input && node.type === "excel_read" && p.name === "sheet") {
+      const dl = document.createElement("datalist");
+      dl.id = "sheets-" + node.id;
+      input.setAttribute("list", dl.id);
+      wrap.appendChild(dl);
+      loadSheetOptions(node, dl);
+      input.addEventListener("focus", () => loadSheetOptions(node, dl));
+    }
+
+    // выпадающий список столбцов из источника выше по схеме
+    if (input && p.type === "column") {
+      const dl = document.createElement("datalist");
+      dl.id = "cols-" + node.id + "-" + p.name;
+      input.setAttribute("list", dl.id);
+      wrap.appendChild(dl);
+      loadColumnOptions(node, dl);
+      input.addEventListener("focus", () => loadColumnOptions(node, dl));
+    }
     if (p.hint) {
       const hint = document.createElement("div");
       hint.className = "p-hint";
@@ -343,6 +388,60 @@ function renderInspector() {
 function setParam(node, name, value) {
   node.params[name] = value;
   refreshNodeBody(node);
+}
+
+/* ---------- подсказки: листы и столбцы из источников ---------- */
+
+function fillDatalist(dl, values) {
+  dl.innerHTML = "";
+  values.forEach(v => {
+    const o = document.createElement("option");
+    o.value = v;
+    dl.appendChild(o);
+  });
+}
+
+/** Источники выше по схеме (обход связей назад от узла). */
+function upstreamSources(nodeId) {
+  const byTo = {};
+  graph.edges.forEach(e => { (byTo[e.to] = byTo[e.to] || []).push(e); });
+  const seen = new Set(), out = [];
+  const stack = [...(byTo[nodeId] || [])];
+  while (stack.length) {
+    const e = stack.shift();
+    if (seen.has(e.from)) continue;
+    seen.add(e.from);
+    const n = graph.nodes.find(x => x.id === e.from);
+    if (!n) continue;
+    if (BLOCKS[n.type].category === "source") out.push(n);
+    else stack.push(...(byTo[n.id] || []));
+  }
+  return out;
+}
+
+async function loadSheetOptions(node, dl) {
+  if (!node.params.path) return;
+  try {
+    const r = await post("/excel/sheets", { path: node.params.path });
+    fillDatalist(dl, r.sheets);
+    const star = document.createElement("option");
+    star.value = "*";
+    star.textContent = "все листы";
+    dl.prepend(star);
+  } catch { /* файл ещё не выбран или не читается */ }
+}
+
+async function loadColumnOptions(node, dl) {
+  const sources = upstreamSources(node.id);
+  if (!sources.length) return;
+  const cols = [];
+  for (const s of sources) {
+    try {
+      const r = await post("/columns_for", { type: s.type, params: s.params });
+      r.columns.forEach(c => { if (!cols.includes(c)) cols.push(c); });
+    } catch { /* источник не настроен — пропускаем */ }
+  }
+  fillDatalist(dl, cols);
 }
 
 function renderNodeResult(host, res) {
