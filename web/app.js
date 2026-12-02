@@ -3,7 +3,7 @@
 "use strict";
 
 /* Метка сборки интерфейса — index.html сверяет её, чтобы вычистить старый кэш */
-window.RPC_BUILD = "2026-12-02.7";
+window.RPC_BUILD = "2026-12-02.8";
 
 const api = (path, opts) => fetch(path, opts).then(async r => {
   const data = await r.json().catch(() => ({}));

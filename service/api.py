@@ -39,7 +39,7 @@ from constructor.engine import run_graph
 
 MODULE_NAME = "constructor"
 MODULE_VERSION = os.environ.get("MODULE_VERSION", "dev")
-BUILD = "2026-12-02.7"  # метка сборки — видна в /health и в шапке конструктора
+BUILD = "2026-12-02.8"  # метка сборки — видна в /health и в шапке конструктора
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WEB_DIR = os.path.join(REPO_ROOT, "web")
@@ -100,7 +100,9 @@ def manifest():
 
 def _ui_url() -> str:
     port = int(os.environ.get("MODULE_PORT", "8200"))
-    return f"http://127.0.0.1:{port}/"
+    # ?v=<build> в адресе: у каждой сборки свой URL, и кэш Edge
+    # не может подставить страницу от предыдущей версии
+    return f"http://127.0.0.1:{port}/?v={BUILD}"
 
 
 @app.post("/open_ui")
