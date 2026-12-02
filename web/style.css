@@ -129,3 +129,32 @@ button:disabled { opacity: .5; cursor: default; }
   max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 #node-result th { background: var(--panel2); }
+
+/* ---------- помощь ---------- */
+#help-overlay {
+  position: fixed; inset: 0; display: none; z-index: 100;
+  background: rgba(0,0,0,.55);
+  align-items: center; justify-content: center;
+}
+#help-overlay.open { display: flex; }
+#help {
+  width: 740px; max-width: 94vw; max-height: 88vh; overflow-y: auto;
+  background: var(--panel); border: 1px solid var(--border);
+  border-radius: 10px; padding: 16px 22px;
+}
+#help .help-head { display: flex; justify-content: space-between; align-items: center; }
+#help h2 { margin: 0 0 6px; font-size: 17px; }
+#help h4 { margin: 16px 0 6px; color: var(--accent); }
+#help p, #help li { font-size: 13px; }
+#help table { border-collapse: collapse; width: 100%; font-size: 12px; margin: 6px 0; }
+#help th, #help td { border: 1px solid var(--border); padding: 4px 8px; text-align: left; vertical-align: top; }
+#help th { background: var(--panel2); }
+#help code { background: var(--panel2); padding: 1px 5px; border-radius: 4px; font-size: 12px; }
+#help ol, #help ul { padding-left: 20px; margin: 6px 0; }
+.example-card {
+  border: 1px solid var(--border); border-radius: 8px;
+  padding: 10px 12px; margin-bottom: 8px; background: var(--panel2);
+  display: flex; justify-content: space-between; align-items: center; gap: 10px;
+}
+.example-card .ex-title { font-weight: 600; }
+.example-card .ex-desc { color: var(--muted); font-size: 12px; margin-top: 2px; }

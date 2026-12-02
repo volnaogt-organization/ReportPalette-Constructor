@@ -37,6 +37,7 @@ async function init() {
   data.blocks.forEach(b => BLOCKS[b.type] = b);
   renderPalette();
   bindToolbar();
+  bindHelp();
   document.addEventListener("keydown", onDeleteKey);
   canvas.addEventListener("mousedown", e => {
     if (e.target === canvas) selectNode(null);
@@ -515,6 +516,155 @@ function renderNodeResult(host, res) {
       host.appendChild(more);
     }
   }
+}
+
+/* ------------------------------------------------------------ помощь */
+
+const EXAMPLES = [
+  {
+    title: "Выгрузка с фильтром",
+    desc: "Читаем Excel, оставляем нужные строки, пишем в новый файл. Самая простая схема — с неё стоит начать.",
+    graph: {
+      nodes: [
+        { id: "n1", type: "excel_read", x: 60, y: 90,
+          params: { path: "", sheet: "", has_header: true } },
+        { id: "n2", type: "filter", x: 330, y: 90,
+          params: { column: "", op: "=", value: "" } },
+        { id: "n3", type: "excel_write", x: 600, y: 90,
+          params: { path: "", sheet: "Итог", mode: "overwrite" } },
+      ],
+      edges: [
+        { from: "n1", to: "n2", to_port: 0 },
+        { from: "n2", to: "n3", to_port: 0 },
+      ],
+    },
+  },
+  {
+    title: "Сверка Excel со справочником в SQLite",
+    desc: "«Поиск в»: оставляем строки Excel, коды которых есть в таблице базы. Столбцы могут называться по-разному.",
+    graph: {
+      nodes: [
+        { id: "n1", type: "excel_read", x: 60, y: 60,
+          params: { path: "", sheet: "", has_header: true } },
+        { id: "n2", type: "sqlite_read", x: 60, y: 240,
+          params: { db_path: "", table: "", sql: "" } },
+        { id: "n3", type: "lookup", x: 350, y: 140,
+          params: { column: "", in_column: "", mode: "есть в правой" } },
+        { id: "n4", type: "excel_write", x: 640, y: 140,
+          params: { path: "", sheet: "Итог", mode: "overwrite" } },
+      ],
+      edges: [
+        { from: "n1", to: "n3", to_port: 0 },
+        { from: "n2", to: "n3", to_port: 1 },
+        { from: "n3", to: "n4", to_port: 0 },
+      ],
+    },
+  },
+  {
+    title: "Различия двух файлов",
+    desc: "«Сравнение» по ключевому столбцу: что есть только в одном из файлов, пересечение или все различия.",
+    graph: {
+      nodes: [
+        { id: "n1", type: "excel_read", x: 60, y: 60,
+          params: { path: "", sheet: "", has_header: true } },
+        { id: "n2", type: "excel_read", x: 60, y: 240,
+          params: { path: "", sheet: "", has_header: true } },
+        { id: "n3", type: "compare", x: 350, y: 140,
+          params: { key: "", mode: "diff" } },
+        { id: "n4", type: "excel_write", x: 640, y: 140,
+          params: { path: "", sheet: "Различия", mode: "overwrite" } },
+      ],
+      edges: [
+        { from: "n1", to: "n3", to_port: 0 },
+        { from: "n2", to: "n3", to_port: 1 },
+        { from: "n3", to: "n4", to_port: 0 },
+      ],
+    },
+  },
+];
+
+const HELP_HTML = `
+<h4>Как собрать схему</h4>
+<ol>
+  <li>Кликните блок в левой панели — он появится на поле.</li>
+  <li>Потяните от <b>точки справа</b> одного блока к <b>точке слева</b> другого — это связь: по ней течёт таблица.</li>
+  <li>Кликните блок и заполните параметры в правой панели. У полей с файлами есть кнопка 📂.</li>
+  <li>Нажмите <b>▶ Выполнить</b>. Клик по блоку после выполнения покажет результат: строки и первые 20 записей.</li>
+  <li>Введите имя и нажмите <b>Сохранить</b> — схема появится в палитре ReportPalette командой (после перезапуска палитры).</li>
+</ol>
+
+<h4>Управление</h4>
+<ul>
+  <li>Перемещение блока — перетаскивание за сам блок.</li>
+  <li>Удалить блок или выбранную связь — клавиша <code>Delete</code>.</li>
+  <li>Клик по точке входа (вне протяжки связи) — удалить связь с этого входа.</li>
+  <li>У блоков с двумя входами точки подписаны: <code>Л</code> — левая таблица, <code>П</code> — правая.</li>
+</ul>
+
+<h4>Блоки</h4>
+<table>
+  <tr><th>Блок</th><th>Что делает</th><th>Приёмы</th></tr>
+  <tr><td>Чтение Excel</td><td>Читает лист файла в таблицу</td>
+      <td>Поле «Лист» пустое — первый лист; <code>*</code> — все листы склеиваются, имя листа попадает в столбец «Лист»</td></tr>
+  <tr><td>Чтение SQLite</td><td>Читает таблицу или SQL-запрос</td>
+      <td>Если заполнен «SQL-запрос», он выполняется вместо чтения таблицы</td></tr>
+  <tr><td>Фильтр</td><td>Оставляет строки по условию</td>
+      <td>Условия <code>Null</code>/<code>не Null</code> — проверка на пустоту; значение <code>NULL</code> в <code>=</code> и <code>!=</code> — то же самое</td></tr>
+  <tr><td>Сравнение</td><td>Две таблицы по <b>одинаковому</b> ключевому столбцу</td>
+      <td>Режимы: пересечение, только в левой/правой, все различия</td></tr>
+  <tr><td>Поиск в</td><td>Строки левой таблицы, значения столбца которых есть/нет в столбце правой — аналог ВПР</td>
+      <td>Имена столбцов могут различаться — в этом отличие от «Сравнения»</td></tr>
+  <tr><td>Запись Excel</td><td>Пишет таблицу в файл</td>
+      <td><code>overwrite</code> перезаписывает файл целиком (исходные данные пропадут!); <code>append_sheet</code> — добавляет/заменяет лист в существующем файле</td></tr>
+  <tr><td>Запись SQLite</td><td>Пишет таблицу в базу</td>
+      <td><code>replace</code> — пересоздать таблицу, <code>append</code> — дописать, <code>fail</code> — ошибка, если таблица есть</td></tr>
+</table>
+
+<h4>Готовые примеры</h4>
+<p>Нажмите «Вставить на поле» — схема появится на холсте, останется указать свои файлы и столбцы.</p>
+<div id="help-examples"></div>
+`;
+
+function bindHelp() {
+  const overlay = $("#help-overlay");
+  $("#help-body").innerHTML = HELP_HTML;
+
+  const host = $("#help-examples");
+  EXAMPLES.forEach((ex, i) => {
+    const card = document.createElement("div");
+    card.className = "example-card";
+    card.innerHTML = `<div><div class="ex-title">${ex.title}</div><div class="ex-desc">${ex.desc}</div></div>`;
+    const btn = document.createElement("button");
+    btn.textContent = "Вставить на поле";
+    btn.onclick = () => {
+      if (graph.nodes.length && !confirm("Пример заменит текущую схему на поле. Продолжить?")) return;
+      overlay.classList.remove("open");
+      loadExample(ex);
+    };
+    card.appendChild(btn);
+    host.appendChild(card);
+  });
+
+  $("#btn-help").onclick = () => overlay.classList.add("open");
+  $("#help-close").onclick = () => overlay.classList.remove("open");
+  overlay.addEventListener("mousedown", e => {
+    if (e.target === overlay) overlay.classList.remove("open");
+  });
+  document.addEventListener("keydown", e => {
+    if (e.key === "Escape") overlay.classList.remove("open");
+  });
+}
+
+function loadExample(ex) {
+  graph = JSON.parse(JSON.stringify(ex.graph));
+  nodeSeq = graph.nodes.length + 1;
+  runReport = null;
+  canvas.innerHTML = "";
+  graph.nodes.forEach(renderNode);
+  redrawEdges();
+  selectNode(null);
+  $("#pipeline-name").value = "";
+  setStatus(`Пример «${ex.title}» — укажите свои файлы и столбцы в параметрах блоков`);
 }
 
 /* ------------------------------------------------------------ тулбар */
