@@ -1,0 +1,44 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# --- Виртуальные окружения ---
+.venv/
+venv/
+env/
+
+# --- IDE ---
+.idea/
+.vscode/
+*.iml
+
+# --- ОС ---
+Thumbs.db
+.DS_Store
+
+# --- Локальные данные и временные файлы модуля ---
+data/
+.smoke/
+*.log
+logs/
+
+# --- Файлы, которые палитра создаёт в каталоге модуля при установке ---
+_rp_launch.py
+.libs/
+
+# --- Локальные тестовые артефакты (Excel/SQLite рядом с кодом) ---
+*.xlsx
+*.xlsm
+*.xls
+*.db
+*.sqlite
+*.sqlite3
+!test-data/**

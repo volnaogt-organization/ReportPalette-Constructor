@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>Конструктор отчётов — ReportPalette</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="/static/style.css?v=20261202.7">
+</head>
+<body>
+  <header id="topbar">
+    <input id="pipeline-name" type="text" placeholder="Имя схемы…" title="Имя схемы">
+    <button id="btn-new" title="Новая схема">Новая</button>
+    <select id="pipeline-list" title="Открыть сохранённую схему"><option value="">— открыть —</option></select>
+    <button id="btn-save" class="primary" title="Сохранить схему">Сохранить</button>
+    <button id="btn-delete" title="Удалить сохранённую схему">Удалить</button>
+    <button id="btn-run" class="run" title="Выполнить схему">▶ Выполнить</button>
+    <button id="btn-help" title="Помощь и примеры">❓ Помощь</button>
+    <span id="status"></span>
+    <span id="build" class="hint" title="Метка сборки модуля"></span>
+  </header>
+
+  <div id="help-overlay">
+    <div id="help">
+      <div class="help-head">
+        <h2>Как пользоваться конструктором</h2>
+        <button id="help-close" title="Закрыть">✕</button>
+      </div>
+      <div id="help-body"></div>
+    </div>
+  </div>
+
+  <div id="main">
+    <aside id="palette">
+      <h3>Блоки</h3>
+      <div id="block-list"></div>
+      <p class="hint">Клик по блоку добавляет его на поле. Тяните от точки справа блока к точке слева другого — так строятся связи. Delete удаляет выбранное.</p>
+    </aside>
+
+    <div id="canvas-wrap">
+      <svg id="edges"></svg>
+      <div id="canvas"></div>
+    </div>
+
+    <aside id="inspector">
+      <h3>Параметры</h3>
+      <div id="params"><p class="hint">Выберите блок на поле.</p></div>
+      <div id="node-result"></div>
+    </aside>
+  </div>
+
+  <script src="/static/app.js?v=20261202.7"></script>
+  <script>
+    // Страховка от закэшированного старого app.js: если скрипт не той
+    // сборки — один раз перезагружаем страницу с обходом кэша.
+    (function () {
+      if (window.RPC_BUILD === "2026-12-02.7") return;
+      if (sessionStorage.getItem("rpc_reloaded")) return;
+      sessionStorage.setItem("rpc_reloaded", "1");
+      location.replace("/?refresh=" + Date.now());
+    })();
+  </script>
+</body>
+</html>
