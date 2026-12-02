@@ -29,7 +29,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -39,6 +39,7 @@ from constructor.engine import run_graph
 
 MODULE_NAME = "constructor"
 MODULE_VERSION = os.environ.get("MODULE_VERSION", "dev")
+BUILD = "2026-12-02.4"  # метка сборки — видна в /health и в шапке конструктора
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WEB_DIR = os.path.join(REPO_ROOT, "web")
@@ -61,11 +62,30 @@ app.add_middleware(
 _lock = threading.Lock()
 
 
+@app.exception_handler(Exception)
+async def unhandled_error(request, exc):
+    """Любая необработанная ошибка — JSON с текстом, чтобы UI показал её,
+    а не голое «HTTP 500»."""
+    traceback.print_exc()
+    return JSONResponse(status_code=500,
+                        content={"detail": f"{type(exc).__name__}: {exc}"})
+
+
+class NoCacheStaticFiles(StaticFiles):
+    """Статика конструктора без кэша: окно Edge иначе держит старый app.js."""
+
+    async def get_response(self, path, scope):
+        resp = await super().get_response(path, scope)
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+
 # ------------------------------------------------------------- контракт
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "module": MODULE_NAME, "version": MODULE_VERSION}
+    return {"status": "ok", "module": MODULE_NAME,
+            "version": MODULE_VERSION, "build": BUILD}
 
 
 @app.get("/manifest")
@@ -217,7 +237,10 @@ def run_pipeline(req: PipelineRun):
     finally:
         _lock.release()
 
-    storage.log_run(name, report["ok"], json.dumps(report, ensure_ascii=False)[:4000])
+    try:
+        storage.log_run(name, report["ok"], json.dumps(report, ensure_ascii=False)[:4000])
+    except Exception:
+        traceback.print_exc()  # история запусков не должна ронять выполнение
 
     # Для палитры: плоский ответ с понятным статусом
     errors = {nid: n["error"] for nid, n in report["nodes"].items() if n.get("status") == "error"}
@@ -374,10 +397,11 @@ def sqlite_tables(req: SqliteTablesRequest):
 
 @app.get("/")
 def index():
-    return FileResponse(os.path.join(WEB_DIR, "index.html"))
+    return FileResponse(os.path.join(WEB_DIR, "index.html"),
+                        headers={"Cache-Control": "no-store"})
 
 
-app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
+app.mount("/static", NoCacheStaticFiles(directory=WEB_DIR), name="static")
 
 
 if __name__ == "__main__":

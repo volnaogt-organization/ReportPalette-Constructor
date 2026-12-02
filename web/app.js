@@ -42,6 +42,11 @@ async function init() {
     if (e.target === canvas) selectNode(null);
   });
   refreshPipelineList();
+  // метка сборки — чтобы было видно, что загружена свежая версия
+  api("/health").then(h => {
+    const el = $("#build");
+    if (el) el.textContent = "build " + (h.build || "?");
+  }).catch(() => {});
 }
 
 function renderPalette() {
@@ -166,6 +171,8 @@ function removeNode(id) {
 /* ---------- перетаскивание узлов ---------- */
 
 function startDrag(id, ev) {
+  // защита: перетаскивание никогда не начинается с портов (точек связи)
+  if (ev.target.closest && ev.target.closest(".port")) return;
   const node = graph.nodes.find(n => n.id === id);
   if (!node) return;
   const sx = ev.clientX - node.x, sy = ev.clientY - node.y;
@@ -342,6 +349,7 @@ function renderInspector() {
           }
         } catch (e) { setStatus(e.message, true); }
       };
+      input.addEventListener("change", () => renderInspector()); // обновить списки листов/столбцов
       row.append(input, btn);
       wrap.appendChild(row);
     } else {
