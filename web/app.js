@@ -370,6 +370,16 @@ function renderInspector() {
       input.addEventListener("focus", () => loadSheetOptions(node, dl));
     }
 
+    // выпадающий список таблиц для «Чтение SQLite»
+    if (input && node.type === "sqlite_read" && p.name === "table") {
+      const dl = document.createElement("datalist");
+      dl.id = "tables-" + node.id;
+      input.setAttribute("list", dl.id);
+      wrap.appendChild(dl);
+      loadTableOptions(node, dl);
+      input.addEventListener("focus", () => loadTableOptions(node, dl));
+    }
+
     // выпадающий список столбцов из источника выше по схеме
     if (input && p.type === "column") {
       const dl = document.createElement("datalist");
@@ -437,6 +447,14 @@ async function loadSheetOptions(node, dl) {
     star.textContent = "все листы";
     dl.prepend(star);
   } catch { /* файл ещё не выбран или не читается */ }
+}
+
+async function loadTableOptions(node, dl) {
+  if (!node.params.db_path) return;
+  try {
+    const r = await post("/sqlite/tables", { path: node.params.db_path });
+    fillDatalist(dl, r.tables);
+  } catch { /* база ещё не выбрана или не читается */ }
 }
 
 async function loadColumnOptions(node, dl) {

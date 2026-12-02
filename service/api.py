@@ -39,7 +39,7 @@ from constructor.engine import run_graph
 
 MODULE_NAME = "constructor"
 MODULE_VERSION = os.environ.get("MODULE_VERSION", "dev")
-BUILD = "2026-12-02.4"  # метка сборки — видна в /health и в шапке конструктора
+BUILD = "2026-12-02.5"  # метка сборки — видна в /health и в шапке конструктора
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WEB_DIR = os.path.join(REPO_ROOT, "web")

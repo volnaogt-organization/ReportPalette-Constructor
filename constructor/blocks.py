@@ -120,14 +120,21 @@ def _coerce(series: pd.Series, value: str):
 def _run_filter(p: Dict[str, Any], df: pd.DataFrame) -> pd.DataFrame:
     column = (p.get("column") or "").strip()
     op = p.get("op") or "="
-    value = p.get("value", "")
+    value = str(p.get("value", ""))
     if column not in df.columns:
         raise ValueError(f"Столбец «{column}» не найден. Есть: {', '.join(map(str, df.columns))}")
     s = df[column]
-    if op == "пусто":
-        return df[s.isna() | (s.astype(str).str.strip() == "")]
-    if op == "не пусто":
-        return df[~(s.isna() | (s.astype(str).str.strip() == ""))]
+    empty = s.isna() | (s.astype(str).str.strip() == "")
+    # «пусто»/«не пусто» — старые названия из сохранённых схем
+    if op in ("Null", "пусто"):
+        return df[empty]
+    if op in ("не Null", "не пусто"):
+        return df[~empty]
+    # значение NULL в операциях = / != — та же проверка на пустоту
+    if value.strip().lower() == "null" and op == "=":
+        return df[empty]
+    if value.strip().lower() == "null" and op == "!=":
+        return df[~empty]
     v = _coerce(s, str(value))
     if op in ("содержит", "не содержит"):
         mask = s.astype(str).str.contains(str(value), case=False, na=False)
@@ -270,8 +277,9 @@ BLOCKS: Dict[str, Block] = {
             Param("column", "Столбец", "column"),
             Param("op", "Условие", "select", default="=",
                   options=["=", "!=", ">", ">=", "<", "<=",
-                           "содержит", "не содержит", "пусто", "не пусто"]),
-            Param("value", "Значение", "text", default=""),
+                           "содержит", "не содержит", "Null", "не Null"]),
+            Param("value", "Значение", "text", default="",
+                  hint="«NULL» в условиях = и != — проверка на пустоту"),
         ],
         run=_run_filter,
     ),

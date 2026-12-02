@@ -31,6 +31,29 @@ class GraphError(ValueError):
     """Ошибка структуры схемы (до выполнения)."""
 
 
+def _json_safe(obj: Any) -> Any:
+    """
+    Делает объект безопасным для JSON: NaN/inf -> None,
+    numpy-скаляры -> обычные числа. Без этого json.dumps падает с
+    «Out of range float values are not JSON compliant: nan».
+    """
+    import math
+
+    if isinstance(obj, dict):
+        return {str(k): _json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_json_safe(v) for v in obj]
+    if isinstance(obj, float) and (math.isnan(obj) or math.isinf(obj)):
+        return None
+    try:
+        import numpy as np
+        if isinstance(obj, np.generic):
+            return _json_safe(obj.item())
+    except ImportError:
+        pass
+    return obj
+
+
 def _validate(graph: Dict[str, Any]) -> None:
     nodes = graph.get("nodes") or []
     edges = graph.get("edges") or []
@@ -158,7 +181,7 @@ def run_graph(graph: Dict[str, Any]) -> Dict[str, Any]:
 
     if failed and report["ok"]:
         report["ok"] = False
-    return report
+    return _json_safe(report)
 
 
 def graph_summary(graph: Dict[str, Any]) -> str:
