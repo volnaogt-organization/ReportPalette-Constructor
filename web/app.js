@@ -2,6 +2,9 @@
    Модель: graph = { nodes: [{id, type, params, x, y}], edges: [{from, to, to_port}] } */
 "use strict";
 
+/* Метка сборки интерфейса — index.html сверяет её, чтобы вычистить старый кэш */
+window.RPC_BUILD = "2026-12-02.7";
+
 const api = (path, opts) => fetch(path, opts).then(async r => {
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);
@@ -37,7 +40,7 @@ async function init() {
   data.blocks.forEach(b => BLOCKS[b.type] = b);
   renderPalette();
   bindToolbar();
-  bindHelp();
+  try { bindHelp(); } catch (e) { console.error("help init:", e); }
   document.addEventListener("keydown", onDeleteKey);
   canvas.addEventListener("mousedown", e => {
     if (e.target === canvas) selectNode(null);
