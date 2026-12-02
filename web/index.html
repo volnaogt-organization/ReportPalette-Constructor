@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <title>Конструктор отчётов — ReportPalette</title>
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <link rel="stylesheet" href="/static/style.css?v=20261202.7">
+  <link rel="stylesheet" href="/static/style.css?v=20261202.8">
 </head>
 <body>
   <header id="topbar">
@@ -48,12 +48,12 @@
     </aside>
   </div>
 
-  <script src="/static/app.js?v=20261202.7"></script>
+  <script src="/static/app.js?v=20261202.8"></script>
   <script>
     // Страховка от закэшированного старого app.js: если скрипт не той
     // сборки — один раз перезагружаем страницу с обходом кэша.
     (function () {
-      if (window.RPC_BUILD === "2026-12-02.7") return;
+      if (window.RPC_BUILD === "2026-12-02.8") return;
       if (sessionStorage.getItem("rpc_reloaded")) return;
       sessionStorage.setItem("rpc_reloaded", "1");
       location.replace("/?refresh=" + Date.now());
